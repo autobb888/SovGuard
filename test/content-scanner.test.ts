@@ -381,7 +381,7 @@ endstream`;
   it('senderPii: absent unless requested, and empty for clean text', () => {
     const buf = makeDocx('Quarterly report: revenue grew 4 percent.');
     assert.equal(scanFileContent(buf, DOCX_MIME).senderPii, undefined);
-    assert.deepEqual(scanFileContent(buf, DOCX_MIME, { senderPii: true }).senderPii, { findings: [], highRisk: false });
+    assert.deepEqual(scanFileContent(buf, DOCX_MIME, { senderPii: true }).senderPii, { findings: [], highRisk: false, scanned: true });
   });
 
   it('senderPii: plain text file', () => {
@@ -486,5 +486,25 @@ describe('File Content Scanner — DoS amplification bounds (H4)', () => {
     const result = scanText(poisoned, { chunkSize: 512, maxExtractBytes: 1024 * 1024 });
     assert.equal(result.safe, false);
     assert.ok(result.score > 0);
+  });
+});
+
+describe('scanFileContent senderPii coverage (review)', () => {
+  const SEED = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
+  it('checks past the 100KB default when senderPii is requested', () => {
+    const buf = Buffer.from('x '.repeat(450_000) + `backup: ${SEED}\n`);
+    const r = scanFileContent(buf, 'text/plain', { senderPii: true });
+    assert.deepEqual(r.senderPii!.findings.map((f) => f.kind), ['seed_phrase']);
+    assert.equal(r.senderPii!.scanned, true);
+    assert.equal(r.senderPii!.partial, undefined);
+  });
+  it('flags partial coverage beyond the hard ceiling', () => {
+    const r = scanFileContent(Buffer.from('y '.repeat(700_000)), 'text/plain', { senderPii: true });
+    assert.equal(r.senderPii!.partial, true);
+  });
+  it('reports scanned:false when no text can be extracted', () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const r = scanFileContent(png, 'image/png', { senderPii: true });
+    assert.equal(r.senderPii!.scanned, false);
   });
 });

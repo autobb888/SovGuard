@@ -23,6 +23,13 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { inflateSync } from 'node:zlib';
 import { scanSender, type SenderPiiResult } from '../sender/sender-pii.js';
 
+/**
+ * Sender-PII result for a file. `scanned: false` = no text could be extracted (image, binary,
+ * scanned PDF): nothing was checked, which is NOT the same as clean. `partial: true` = only the
+ * first HARD_MAX_EXTRACT bytes of text were checked.
+ */
+export type FileSenderPiiResult = SenderPiiResult & { scanned: boolean; partial?: boolean };
+
 export interface ContentScanResult {
   safe: boolean;
   score: number;
@@ -40,7 +47,7 @@ export interface ContentScanResult {
     chunkResults: Array<{ offset: number; score: number; flags: string[] }>;
   };
   /** Present only when options.senderPii: personal info in the extracted text (masked previews). */
-  senderPii?: SenderPiiResult;
+  senderPii?: FileSenderPiiResult;
 }
 
 export interface ContentScanOptions {
@@ -86,7 +93,10 @@ export function scanFileContent(
   if (!Buffer.isBuffer(buffer)) {
     return { safe: true, score: 0, flags: [], action: 'allow', warnings: [], chunksScanned: 0, extractedLength: 0, details: { chunkResults: [] } };
   }
-  const maxExtract = Math.max(1, Math.min(options?.maxExtractBytes ?? DEFAULT_MAX_EXTRACT, HARD_MAX_EXTRACT));
+  // A PII check is only as good as its coverage: check up to the hard ceiling, not the 100KB default.
+  const defaultExtract = options?.senderPii ? HARD_MAX_EXTRACT : DEFAULT_MAX_EXTRACT;
+  const maxExtract = Math.max(1, Math.min(options?.maxExtractBytes ?? defaultExtract, HARD_MAX_EXTRACT));
+  const notScanned: FileSenderPiiResult = { findings: [], highRisk: false, scanned: false };
 
   // Extract text based on type
   let text: string;
@@ -103,6 +113,7 @@ export function scanFileContent(
       chunksScanned: 0,
       extractedLength: 0,
       details: { chunkResults: [] },
+      ...(options?.senderPii ? { senderPii: notScanned } : {}),
     };
   }
 
@@ -116,13 +127,20 @@ export function scanFileContent(
       chunksScanned: 0,
       extractedLength: 0,
       details: { chunkResults: [] },
-      ...(options?.senderPii ? { senderPii: { findings: [], highRisk: false } } : {}),
+      ...(options?.senderPii ? { senderPii: notScanned } : {}),
     };
   }
 
   // Scan the extracted text in chunks (large files)
   const result = scanText(text, { ...options, mimeType });
-  if (options?.senderPii) result.senderPii = scanSender(text);
+  if (options?.senderPii) {
+    result.senderPii = {
+      ...scanSender(text),
+      scanned: true,
+      // -3: a multi-byte char cut at the boundary decodes to U+FFFD.
+      ...(Buffer.byteLength(text, 'utf8') >= maxExtract - 3 ? { partial: true } : {}),
+    };
+  }
 
   // Add structural flags for hidden text and SVG dangers
   const structuralFlags: string[] = [];

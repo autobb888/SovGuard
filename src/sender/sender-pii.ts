@@ -35,10 +35,15 @@ export interface SenderPiiFinding {
 
 export interface SenderPiiResult {
   findings: SenderPiiFinding[];
+  /** True if ANY finding is high-risk (computed before the findings cap). */
   highRisk: boolean;
+  /** Set when more than SENDER_PII_MAX_FINDINGS were found; high-risk findings are kept first. */
+  truncated?: boolean;
 }
 
 export const SENDER_PII_VERSION = '1';
+/** Upper bound on findings returned (bounds response size and review UI on adversarial input). */
+export const SENDER_PII_MAX_FINDINGS = 500;
 
 export const SENDER_HIGH_RISK_KINDS: readonly SenderPiiKind[] = [
   'card', 'ssn', 'sin', 'private_key', 'cloud_key', 'seed_phrase', 'crypto_key',
@@ -104,8 +109,11 @@ const NOT_SURNAME = new Set([
 // ── Patterns ────────────────────────────────────────────────────────────────
 
 const B58 = '[1-9A-HJ-NP-Za-km-z]';
-const PEM_KIND = '(?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY';
-const PEM_BLOCK_RE = new RegExp(`-----BEGIN ${PEM_KIND}-----[\\s\\S]*?-----END ${PEM_KIND}-----`, 'g');
+const PEM_KIND = '(?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?';
+// Full blocks are found with indexOf, not `BEGIN[\s\S]*?END` (that rescans to the end of the text from
+// every BEGIN when no END exists: quadratic on a header flood).
+const PEM_BEGIN_RE = new RegExp(`-----BEGIN ${PEM_KIND}-----`, 'g');
+const PEM_END_AT_RE = new RegExp(`-----END ${PEM_KIND}-----`, 'y');
 // Header without an END marker: swallow following base64 body lines.
 const PEM_OPEN_RE = new RegExp(
   `-----BEGIN ${PEM_KIND}-----(?:\\r?\\n(?:[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]*={1,2}))*`,
@@ -113,9 +121,10 @@ const PEM_OPEN_RE = new RegExp(
 );
 
 const CARD_RE = /(?<![\d-])\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{1,4}(?![\d-])/g;
+const AMEX_RE = /(?<![\d-])3[47]\d{2}[\s-]?\d{6}[\s-]?\d{5}(?![\d-])/g;
 const SSN_RE = /(?<![\d-])(\d{3})-(\d{2})-(\d{4})(?![\d-])/g;
 const SIN_RE = /(?<![\d-])([1-79]\d{2})([ -]?)(\d{3})\2(\d{3})(?![\d-])/g;
-const SIN_CUE_RE = /\b(?:SIN|S\.I\.N\.?|social insurance(?: number| no\.?)?)\b[\s:#-]*$/i;
+const SIN_CUE_RE = /\b(?:SIN|S\.I\.N\.?|social insurance(?: number| no\.?)?)\b(?:[\s:#-]|\bis\b)*$/i;
 const EMAIL_RE = /\b[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9])?@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}\b/g;
 
 // Groups of digits joined by space/dot/dash, optional +CC and (area).
@@ -125,7 +134,7 @@ const NANP_RE = /^(?:\+?1[-.\s]?)?(?:\(\d{3}\)\s?|\d{3}[-.\s])\d{3}[-.\s]\d{4}$/
 const IPV4_LIKE_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const PHONE_CUE_RE = /\b(?:phone|tel|telephone|cell|cellphone|mobile|call|text|sms|whatsapp|signal|fax|contact|reach me|ring)\b/i;
 /** A reference label directly before a number: it is an ID, not a phone/SIN. */
-const REF_CUE_RE = /\b(?:invoice|inv|order|ref|reference|account|acct|id|ticket|tracking|po|sku|serial|case|confirmation|booking|transaction|txn|tx|isbn|part|item|model|version|build|batch|lot)\b(?:\s*(?:no\.?|num(?:ber)?|#|:|=|-))*\s*$/i;
+const REF_CUE_RE = /\b(?:invoice|inv|order|ref|reference|account|acct|id|ticket|tracking|po|sku|serial|case|confirmation|booking|transaction|txn|tx|isbn|part|item|model|version|build|batch|lot)\b(?:\s*(?:no\.?|num(?:ber)?|#|:|=|-|is|was))*\s*$/i;
 
 interface ShapeRule { re: RegExp; kind: SenderPiiKind; name: string; prefix: number }
 const SECRET_RULES: ShapeRule[] = [
@@ -135,7 +144,10 @@ const SECRET_RULES: ShapeRule[] = [
   { re: /\bsk-[A-Za-z0-9]{20,}\b/g, kind: 'api_key', name: 'API key', prefix: 3 },
   { re: /\bgh[pousr]_[A-Za-z0-9]{36,}\b/g, kind: 'api_key', name: 'GitHub token', prefix: 4 },
   { re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, kind: 'api_key', name: 'Slack token', prefix: 4 },
-  { re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, kind: 'api_key', name: 'JWT', prefix: 3 },
+  // JWT: must start at a token boundary, segments matched atomically (lookahead + backreference) so a
+  // dot-less run fails in linear time instead of backtracking from every "eyJ".
+  { re: /(?<![A-Za-z0-9_-])eyJ(?=([A-Za-z0-9_-]{10,}))\1\.(?=([A-Za-z0-9_-]{10,}))\2\.(?=([A-Za-z0-9_-]{10,}))\3/g, kind: 'api_key', name: 'JWT', prefix: 3 },
+  { re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g, kind: 'api_key', name: 'Stripe key', prefix: 8 },
   // Crypto wallet keys. Verus/Komodo WIF = prefix 0xBC → 'U', 52 chars.
   { re: new RegExp(`\\bU${B58}{51}\\b`, 'g'), kind: 'crypto_key', name: 'Verus private key', prefix: 1 },
   { re: new RegExp(`\\b5[HJK]${B58}{49}\\b`, 'g'), kind: 'crypto_key', name: 'Bitcoin private key', prefix: 1 },
@@ -144,7 +156,9 @@ const SECRET_RULES: ShapeRule[] = [
   { re: /\bsecret-extended-key-(?:main|test)1[a-z0-9]{100,}\b/g, kind: 'crypto_key', name: 'Shielded spending key', prefix: 19 },
   { re: /\bzxview(?:s|testsapling)1[a-z0-9]{100,}\b/g, kind: 'crypto_key', name: 'Shielded viewing key', prefix: 7 },
 ];
-const HEX_KEY_RE = /\b(?:private|priv|secret)[ _-]?key\b\s*[:=]?\s*((?:0x)?[0-9a-fA-F]{64})\b/gi;
+// Bounded gaps only: an unbounded `\s*[:=]?\s*` backtracks quadratically on whitespace runs.
+const HEX_KEY_RE = /\b(?:private|priv|secret)[ _-]?key\b(?:[ \t]{0,4}\([A-Za-z ]{1,16}\))?\s{0,4}(?:(?:is|[:=])\s{0,4})?((?:0x)?[0-9a-fA-F]{64})(?![0-9a-fA-F])/gi;
+const AWS_SECRET_RE = /\baws_secret_access_key\b[ \t]{0,4}[:=][ \t]{0,4}["']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+])/gi;
 
 const WALLET_RULES: Array<{ re: RegExp; name: string; needsLetter?: boolean }> = [
   { re: /\bbc1[a-zA-HJ-NP-Z0-9]{25,87}\b/g, name: 'BTC' },
@@ -163,19 +177,24 @@ const FR_STREET_RE = /\b\d{1,6}[A-Za-z]?,?\s+(?:[Rr]ue|[Cc]hemin|[Bb]oulevard|[B
 const PO_BOX_RE = /\b(?:P\.?\s?O\.?\s?Box|Post Office Box)\s+\d{1,8}\b/gi;
 const CA_POSTAL_RE = /\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][ -]\d[ABCEGHJ-NPRSTV-Z]\d\b/g;
 const UK_POSTCODE_RE = /\b[A-PR-UWYZ][A-HK-Y]?\d[A-Z\d]?\s+\d[ABD-HJLNP-UW-Z]{2}\b/g;
-const US_ZIP_RE = /\b(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\s+\d{5}(?:-\d{4})?\b/g;
+// State codes that are also common words/abbreviations ("IN 12345") need the city comma: "Indianapolis, IN 46204".
+const US_ZIP_RE = /(?:(?<=,[ \t]{0,3})(?:AL|CO|DE|HI|ID|IN|LA|MA|ME|MO|OH|OK|OR|PA)|\b(?:AK|AZ|AR|CA|CT|FL|GA|IL|IA|KS|KY|MD|MI|MN|MS|MT|NE|NV|NH|NJ|NM|NY|NC|ND|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC))[ \t]+\d{5}(?:-\d{4})?\b/g;
 
 // Names
-const TOK = String.raw`(?:Ma?c[A-Z][a-z]+|[A-Z][a-z]+(?:['’-][A-Z]?[a-z]+)*)`;
+// Unicode-aware (José, Nguyễn), bounded repeats (an unbounded `(?:-[A-Z]?[a-z]+)*` goes quadratic on
+// "Aa-Aa-…"), and never ends mid-word. All name regexes use the `u` flag.
+const LO = String.raw`[\p{Ll}\p{M}]{1,30}`;
+const TOK = String.raw`(?:Ma?c\p{Lu}${LO}|\p{Lu}${LO}(?:['’-]\p{Lu}?${LO}){0,3})(?![\p{L}\p{M}])`;
+const NOT_IN_WORD = String.raw`(?<![\p{L}\p{M}\d_])`;
 const NAME_ANY_CUE_RE = new RegExp(
-  String.raw`\b(?:[Mm]y (?:full )?name is|[Mm]y name's|[Cc]all me|(?:[Ff]ull )?[Nn]ame\s*:)\s*(${TOK}(?:[ \t]+${TOK}){0,2})`, 'g');
+  String.raw`\b(?:[Mm]y (?:full )?name is|[Mm]y name's|[Cc]all me|(?:[Ff]ull )?[Nn]ame\s*:)\s*(${TOK}(?:[ \t]+${TOK}){0,2})`, 'gu');
 const NAME_SELF_CUE_RE = new RegExp(
-  String.raw`\b(?:I'm|I’m|I am|[Tt]his is|[Ii]t's|[Ii]t’s|[Ii]t is)\s+(${TOK}(?:[ \t]+${TOK}){0,2})`, 'g');
-const NAME_TITLE_RE = new RegExp(String.raw`\b(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof)\.?\s+(${TOK}(?:[ \t]+${TOK})?)`, 'g');
+  String.raw`\b(?:I'm|I’m|I am|[Tt]his is|[Ii]t's|[Ii]t’s|[Ii]t is)\s+(${TOK}(?:[ \t]+${TOK}){0,2})`, 'gu');
+const NAME_TITLE_RE = new RegExp(String.raw`\b(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof)\.?\s+(${TOK}(?:[ \t]+${TOK})?)`, 'gu');
 const NAME_SIGNOFF_RE = new RegExp(
   String.raw`(?:^|\n)[ \t]*(?:[Tt]hanks|[Tt]hank you|[Rr]egards|[Kk]ind regards|[Bb]est regards|[Bb]est|[Cc]heers|[Ss]incerely|[Yy]ours(?: truly| sincerely)?|[Ww]armly|[Bb]est wishes)[,.!]?[ \t]*\r?\n[ \t]*(${TOK}(?:[ \t]+${TOK}){0,2})[ \t]*(?=\r?\n|$)`,
-  'g');
-const NAME_PAIR_RE = new RegExp(String.raw`\b(${TOK})(?:\s+[A-Z]\.)?\s+(${TOK})\b`, 'g');
+  'gu');
+const NAME_PAIR_RE = new RegExp(String.raw`${NOT_IN_WORD}(${TOK})(?:[ \t]+\p{Lu}\.)?[ \t]+(${TOK})`, 'gu');
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -263,6 +282,29 @@ function trimName(name: string): string {
 
 // ── Detectors ───────────────────────────────────────────────────────────────
 
+function detectPemBlocks(text: string, out: SenderPiiFinding[]): void {
+  let nextEnd = -2; // index of the next valid END marker at/after the cursor; -1 = none left
+  let endLen = 0;
+  let coveredTo = 0;
+  for (const m of matches(PEM_BEGIN_RE, text)) {
+    if (m.index < coveredTo) continue; // BEGIN inside a block already reported
+    const from = m.index + m[0].length;
+    if (nextEnd === -1) return;
+    if (nextEnd < from) {
+      nextEnd = text.indexOf('-----END ', from);
+      while (nextEnd >= 0) {
+        PEM_END_AT_RE.lastIndex = nextEnd;
+        const e = PEM_END_AT_RE.exec(text);
+        if (e) { endLen = e[0].length; break; }
+        nextEnd = text.indexOf('-----END ', nextEnd + 1);
+      }
+      if (nextEnd < 0) { nextEnd = -1; return; }
+    }
+    coveredTo = nextEnd + endLen;
+    out.push(make('private_key', m.index, coveredTo, 'private key block'));
+  }
+}
+
 function detectSeedPhrases(text: string, out: SenderPiiFinding[]): void {
   const words = bip39();
   const VALID = [24, 21, 18, 15, 12];
@@ -280,7 +322,10 @@ function detectSeedPhrases(text: string, out: SenderPiiFinding[]): void {
   };
   for (const m of matches(/[A-Za-z]+/g, text)) {
     const inList = words.has(m[0].toLowerCase());
-    const gapOk = prevEnd >= 0 && /^[\s,;.:\-–—()#\d]*$/.test(text.slice(prevEnd, m.index)) && m.index - prevEnd <= 8;
+    // Separators seen in wallet backups: spaces/newlines, numbering, JSON/CSV quotes and brackets, pipes,
+    // slashes, bullets, column alignment.
+    const gapOk = prevEnd >= 0 && m.index - prevEnd <= 16
+      && /^[\s,;.:\-–—()#\d"'“”‘’[\]{}|/_*•·]*$/.test(text.slice(prevEnd, m.index));
     const span = { start: m.index, end: m.index + m[0].length };
     if (inList && run.length > 0 && gapOk) {
       run.push(span);
@@ -320,9 +365,17 @@ function detectNames(text: string, out: SenderPiiFinding[]): void {
   const kept: typeof found = [];
   const keptSpans = new SpanSet();
   for (const f of found) if (keptSpans.tryAdd(f.start, f.end)) kept.push(f);
+  // A lone first name from a cue/sign-off ("Call me Daniel", "Thanks,\nJohn") is the same person as a
+  // full name found elsewhere that contains it: same group, same [NAME_n].
+  const fullNameOf = new Map<string, string>(); // lowercased token → group of a multi-token name
+  for (const k of kept) {
+    const parts = k.name.split(/[ \t]+/);
+    if (parts.length > 1) for (const p of parts) if (!fullNameOf.has(p.toLowerCase())) fullNameOf.set(p.toLowerCase(), k.name.toLowerCase());
+  }
   const groupOf = new Map<string, string>(); // token → group
   for (const k of kept) {
-    const group = k.name.toLowerCase();
+    const single = !/[ \t]/.test(k.name);
+    const group = (single && fullNameOf.get(k.name.toLowerCase())) || k.name.toLowerCase();
     out.push(make('name', k.start, k.end, `name ${maskName(k.name)}`, group));
     for (const tok of k.name.split(/[ \t]+/)) {
       if (tok.length >= 3 && !ambiguous().has(tok.toLowerCase()) && !groupOf.has(tok)) groupOf.set(tok, group);
@@ -333,7 +386,7 @@ function detectNames(text: string, out: SenderPiiFinding[]): void {
   let passes = 0;
   for (const [tok, group] of groupOf) {
     if (++passes > 64) break;
-    const re = new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
+    const re = new RegExp(`${NOT_IN_WORD}${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\d_])`, 'gu');
     for (const m of matches(re, text)) {
       const s = m.index; const e = s + tok.length;
       if (keptSpans.overlaps(s, e)) continue;
@@ -361,7 +414,7 @@ export function scanSender(text: string): SenderPiiResult {
   const raw: SenderPiiFinding[] = [];
 
   // Private keys: full blocks first, then headers without END.
-  for (const m of matches(PEM_BLOCK_RE, text)) raw.push(make('private_key', m.index, m.index + m[0].length, 'private key block'));
+  detectPemBlocks(text, raw);
   for (const m of matches(PEM_OPEN_RE, text)) raw.push(make('private_key', m.index, m.index + m[0].length, 'private key block'));
 
   detectSeedPhrases(text, raw);
@@ -371,6 +424,11 @@ export function scanSender(text: string): SenderPiiResult {
     if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) {
       raw.push(make('card', m.index, m.index + m[0].length, `card ending ${digits.slice(-4)}`));
     }
+  }
+
+  for (const m of matches(AMEX_RE, text)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (luhn(digits)) raw.push(make('card', m.index, m.index + m[0].length, `card ending ${digits.slice(-4)}`));
   }
 
   for (const m of matches(SSN_RE, text)) {
@@ -385,7 +443,8 @@ export function scanSender(text: string): SenderPiiResult {
     if (!luhn(digits)) continue;
     const before = windowBefore(text, m.index);
     if (REF_CUE_RE.test(before)) continue;
-    if (m[2] === '' && !SIN_CUE_RE.test(before)) continue; // bare 9 digits need a SIN cue
+    // Only the dashed 3-3-3 shape stands alone; spaced/bare 9 digits ("paid 130 692 544 sats") need a SIN cue.
+    if (m[2] !== '-' && !SIN_CUE_RE.test(before)) continue;
     raw.push(make('sin', m.index, m.index + m[0].length, `SIN ending ${m[4]}`));
   }
 
@@ -397,6 +456,10 @@ export function scanSender(text: string): SenderPiiResult {
   for (const m of matches(HEX_KEY_RE, text)) {
     const s = m.index + m[0].lastIndexOf(m[1]);
     raw.push(make('crypto_key', s, s + m[1].length, 'hex private key'));
+  }
+  for (const m of matches(AWS_SECRET_RE, text)) {
+    const s = m.index + m[0].lastIndexOf(m[1]);
+    raw.push(make('cloud_key', s, s + m[1].length, 'AWS secret key'));
   }
 
   for (const m of matches(EMAIL_RE, text)) {
@@ -433,9 +496,14 @@ export function scanSender(text: string): SenderPiiResult {
   const accepted: SenderPiiFinding[] = [];
   const spans = new SpanSet();
   for (const f of raw) if (spans.tryAdd(f.start, f.end)) accepted.push(f);
+  const highRisk = accepted.some((f) => f.highRisk);
+  if (accepted.length > SENDER_PII_MAX_FINDINGS) {
+    accepted.sort((a, b) => Number(b.highRisk) - Number(a.highRisk) || a.start - b.start);
+    const kept = accepted.slice(0, SENDER_PII_MAX_FINDINGS).sort((a, b) => a.start - b.start);
+    return { findings: kept, highRisk, truncated: true };
+  }
   accepted.sort((a, b) => a.start - b.start);
-
-  return { findings: accepted, highRisk: accepted.some((f) => f.highRisk) };
+  return { findings: accepted, highRisk };
 }
 
 /**

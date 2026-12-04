@@ -111,6 +111,15 @@ describe('POST /v1/scan/file/content — size + senderPii', () => {
     assert.deepEqual(body.senderPii.findings.map((f: any) => f.kind), ['name', 'card']);
   });
 
+  it('file/content rejects a missing or wrong key BEFORE reading the large body', async () => {
+    // Malformed JSON: if the body were parsed first this would be a 400, not a 401.
+    const junk = '{"content":"' + 'A'.repeat(2_000_000);
+    for (const headers of [{ 'content-type': 'application/json' }, { 'content-type': 'application/json', 'x-api-key': 'wrong' }]) {
+      const res = await app.inject({ method: 'POST', url: '/v1/scan/file/content', headers, payload: junk });
+      assert.equal(res.statusCode, 401);
+    }
+  });
+
   it('other routes keep the small body cap', async () => {
     const res = await app.inject({ method: 'POST', url: '/v1/scan', headers: HEADERS, payload: { text: 'a'.repeat(300_000) } });
     assert.equal(res.statusCode, 413);

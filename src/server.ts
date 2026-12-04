@@ -3,7 +3,7 @@
  * Optional Fastify server exposing REST API for scanning, wrapping, and canary tokens.
  */
 
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
 import { timingSafeEqual, createHash, randomUUID } from 'crypto';
@@ -66,13 +66,20 @@ app.register(rateLimit, {
 
 // ── Authentication ───────────────────────────────────────────────
 
+const REQUIRED_KEY: string = API_KEY; // narrowed: startup exits above when unset
+
+function rejectUnlessAuthorized(req: FastifyRequest, reply: FastifyReply): boolean {
+  const key = req.headers['x-api-key'] as string | undefined;
+  if (!key || !safeCompare(key, REQUIRED_KEY)) {
+    reply.status(401).send({ error: 'Unauthorized. Provide a valid API key via the X-API-Key header.' });
+    return true;
+  }
+  return false;
+}
+
 app.addHook('preHandler', async (req, reply) => {
   if (req.method === 'GET' && req.url.startsWith('/health')) return;
-  const key = req.headers['x-api-key'] as string | undefined;
-  if (!key || !safeCompare(key, API_KEY)) {
-    reply.status(401).send({ error: 'Unauthorized. Provide a valid API key via the X-API-Key header.' });
-    return;
-  }
+  rejectUnlessAuthorized(req, reply);
 });
 
 // ── Routes ───────────────────────────────────────────────────────
@@ -145,7 +152,12 @@ app.post('/v1/scan/file', async (req) => {
   return result;
 });
 
-app.post('/v1/scan/file/content', { bodyLimit: FILE_CONTENT_BODY_LIMIT }, async (req) => {
+// Large-body route: authenticate in onRequest, BEFORE the (up to ~36MB) body is read and parsed,
+// so unauthenticated callers can't make the server buffer it. preHandler re-checks as usual.
+app.post('/v1/scan/file/content', {
+  bodyLimit: FILE_CONTENT_BODY_LIMIT,
+  onRequest: async (req, reply) => { rejectUnlessAuthorized(req, reply); },
+}, async (req) => {
   const body = ScanFileContentBody.parse(req.body);
   const buffer = Buffer.from(body.content, 'base64');
   const result = engine.scanFileContent(buffer, body.mimeType, {

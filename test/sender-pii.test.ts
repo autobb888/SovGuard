@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   scanSender,
   redactSender,
+  SENDER_PII_MAX_FINDINGS,
   SENDER_HIGH_RISK_KINDS,
   SENDER_PII_VERSION,
 } from '../src/sender/sender-pii.js';
@@ -242,4 +243,98 @@ describe('parity with engine detectors', () => {
       assert.ok(scanSender(fx).findings.length > 0, `engine flagged but sender did not: ${fx}`);
     });
   }
+});
+
+// ── Pre-push review fixes (2026-12-04) ──────────────────────────────────────
+
+const kindsOf = (t: string) => scanSender(t).findings.map((f) => f.kind);
+const HEX64 = 'a3f1'.repeat(16);
+const SEED12 = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ');
+
+describe('review: no catastrophic backtracking (100KB adversarial input)', () => {
+  const N = 100_000;
+  const fill = (unit: string) => unit.repeat(Math.ceil(N / unit.length)).slice(0, N);
+  const cases: Record<string, string> = {
+    'hex key cue + whitespace run': 'secret key' + ' '.repeat(N),
+    'hyphenated capitalized tokens': fill('Aa-'),
+    'apostrophe tokens': fill("Aa'"),
+    'JWT-shaped run without dots': fill('eyJaaaaaaaaaa-'),
+    'Slack-shaped run': fill('xoxb-') + '----',
+  };
+  for (const [name, input] of Object.entries(cases)) {
+    it(name, () => {
+      const t = performance.now();
+      scanSender(input);
+      const ms = performance.now() - t;
+      assert.ok(ms < 1000, `${name} took ${Math.round(ms)}ms`);
+    });
+  }
+});
+
+describe('review: names', () => {
+  it('redacts non-ASCII names whole', () => {
+    const t = 'my name is José García';
+    assert.equal(redactSender(t, scanSender(t).findings), 'my name is [NAME_1]');
+    const d = 'please ask Dr. Nguyễn';
+    assert.equal(redactSender(d, scanSender(d).findings), 'please ask Dr. [NAME_1]');
+  });
+  it('a sign-off or "call me" first name joins the full name group', () => {
+    const a = 'My name is John Smith.\nThanks,\nJohn';
+    assert.equal(redactSender(a, scanSender(a).findings), 'My name is [NAME_1].\nThanks,\n[NAME_1]');
+    const b = 'Name: Daniel Okafor\nCall me Daniel';
+    assert.equal(redactSender(b, scanSender(b).findings), 'Name: [NAME_1]\nCall me [NAME_1]');
+  });
+});
+
+describe('review: seed phrases in wallet-export formats', () => {
+  it('JSON array', () => assert.deepEqual(kindsOf(JSON.stringify(SEED12)), ['seed_phrase']));
+  it('quoted CSV', () => assert.deepEqual(kindsOf(SEED12.map((w) => `"${w}"`).join(',')), ['seed_phrase']));
+  it('pipes, slashes and bullets', () => {
+    assert.deepEqual(kindsOf(SEED12.join(' | ')), ['seed_phrase']);
+    assert.deepEqual(kindsOf(SEED12.join(' / ')), ['seed_phrase']);
+    assert.deepEqual(kindsOf(SEED12.map((w) => `• ${w}`).join('\n')), ['seed_phrase']);
+  });
+  it('column-aligned layout', () => {
+    assert.deepEqual(kindsOf(SEED12.map((w, i) => `${String(i + 1).padStart(2)}.${' '.repeat(12 - w.length)}${w}`).join('   ')), ['seed_phrase']);
+  });
+});
+
+describe('review: keys', () => {
+  it('PGP private key block header', () => {
+    assert.deepEqual(kindsOf('-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF2xyzABCDEFGHIJKLMNOP\n'), ['private_key']);
+  });
+  it('hex private key after "privkey is" / "Private key (hex):"', () => {
+    assert.deepEqual(kindsOf(`my privkey is ${HEX64}`), ['crypto_key']);
+    assert.deepEqual(kindsOf(`Private key (hex): ${HEX64}`), ['crypto_key']);
+  });
+  it('Stripe secret key and AWS secret access key', () => {
+    assert.deepEqual(kindsOf('stripe ' + ['sk', 'live', '51HxQ2bC3dE4fG5hI6jK7lM8n'].join('_')), ['api_key']);
+    assert.deepEqual(kindsOf('aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'), ['cloud_key']);
+  });
+});
+
+describe('review: false positives', () => {
+  it('spaced 9-digit amounts are not SINs without a cue', () => {
+    assert.deepEqual(scanSender('paid 130 692 544 sats').findings, []);
+    assert.deepEqual(kindsOf('my SIN is 130 692 544'), ['sin']);
+    assert.deepEqual(kindsOf('social insurance number: 130-692-544'), ['sin']);
+  });
+  it('reference cue with "number is" between', () => {
+    assert.deepEqual(scanSender('my order number is 453 201 5112').findings, []);
+  });
+  it('ambiguous US state codes need a city comma', () => {
+    assert.deepEqual(scanSender('section IN 12345 of the manual').findings, []);
+    assert.deepEqual(kindsOf('Indianapolis, IN 46204'), ['address']);
+    assert.deepEqual(kindsOf('Austin TX 78701'), ['address']);
+  });
+});
+
+describe('review: coverage + limits', () => {
+  it('Amex 4-6-5 grouping', () => assert.deepEqual(kindsOf('card 3782 822463 10005 exp 04/29'), ['card']));
+  it('caps findings and flags truncation', () => {
+    const r = scanSender(Array.from({ length: 2000 }, (_, i) => `u${i}@example.com`).join(' '));
+    assert.equal(r.findings.length, SENDER_PII_MAX_FINDINGS);
+    assert.equal(r.truncated, true);
+    assert.equal(scanSender('mail a@example.com').truncated, undefined);
+  });
 });
