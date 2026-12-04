@@ -93,3 +93,46 @@ TDD per repo. Detector: positive samples per kind + must-not-fire hard negatives
 IPv4, git SHAs, UUIDs, code, prices, Luhn-invalid 16-digit). Server: held without ack, delivered with ack, redaction
 applied before storage, sealed skipped, seller unaffected, low-risk warning shape, REST 409. Dashboard: dialog flow
 unit tests if a test runner exists, else build + manual. Then deploy API, j41, dashboard; live end-to-end check.
+
+---
+
+## v1 additions (user, 2026-12-04, before push)
+
+Supersedes the "Out of scope" items above for names/addresses, seed phrases/keys, PDF/Office/image uploads.
+
+**Detector (`sender-pii.ts`, still zero-import):**
+- New kinds: `sin` (Canadian SIN, 9 digits, Luhn, first digit ≠0/8; `123-456-789`/`123 456 789`, bare 9 digits only with a
+  "SIN"/"social insurance" cue), `seed_phrase` (≥12 consecutive BIP39-English words, official list sha256
+  `2f5eed53…dbda`, separators = whitespace/commas/list numbering), `crypto_key` (Verus/Komodo WIF `U…`52 [prefix 0xBC,
+  confirmed in j41 network table], BTC WIF `5…`/`K|L…`, `xprv/yprv/zprv/tprv`, Sapling spending key
+  `secret-extended-key-main1…`, viewing key `zxviews1…`, 64-hex only after a "private key" cue), `name`, `address`.
+- High-risk kinds become: `card`, `ssn`, `sin`, `private_key`, `cloud_key`, `seed_phrase`, `crypto_key`.
+- **Phone FP fix:** accept only with leading `+`, an `(area)` group, exact NANP 3-3-4 shape, or a phone cue
+  (call/phone/tel/cell/mobile/text/sms/whatsapp/signal/fax/contact/reach me) within 25 chars before; reject when a
+  reference cue (invoice/order/ref/account/acct/id/ticket/tracking/po/sku/serial/case/confirmation/booking/transaction/
+  isbn/part) is within 25 chars before. Same reference-cue rejection applies to SIN.
+- **Addresses** (no user registration): street number + 1–4 capitalized words + street suffix (+ optional unit),
+  French `<n> rue|chemin|boulevard|avenue <Name>`, PO Box, Canadian postal code, UK postcode, US `<STATE> <ZIP>`.
+- **Names** (no user registration — a "store your SIN here" profile is itself a liability, rejected): cue patterns
+  (`my name is`, `name:`, `full name:`, `call me`, `I'm/I am/this is` + dictionary first name, Mr/Mrs/Ms/Miss/Dr/Prof,
+  sign-off line after thanks/regards/cheers/sincerely…), and dictionary first name + capitalized surname. Ambiguous
+  first names (Will, Mark, Grace, April…) need a cue. Once a name is found, later standalone occurrences of its
+  tokens are flagged too, same group.
+- `SenderPiiFinding` gains optional `group` (names); `redactSender` uses `[NAME_n]` numbered by first appearance of a
+  group among the findings passed in, `[ADDRESS]`, `[REDACTED_SIN]`, `[REDACTED_SEED]`, `[REDACTED_KEY]`.
+- Server gate: names/addresses are low-risk (warn, never hold).
+
+**Review dialog (dashboard):** one row per finding showing the buyer's own text (local only) + **Keep / Censor**,
+all rows default **Censor**; buttons **Send** / **Cancel**. Dashboard censors client-side via
+`redactSender(text, censored)` and sends with `piiAck:'send'` (already reviewed). Per-job remembered choice removed
+(per-row review replaces it).
+
+**Uploads:**
+- Text files: checked in the browser, censor supported (re-created File).
+- PDF/docx/xlsx/pptx: SovGuard `/v1/scan/file/content` accepts `senderPii: true` → response adds
+  `senderPii: { findings, highRisk }` from the extracted text. j41 `files.ts`, buyer uploads: `piiReview=all` form
+  field (dashboard) → hold (409 `SENDER_PII_CONFIRM` + findings) on ANY finding; without it (API clients) hold on
+  high-risk only. Re-upload with `piiAck=send`. Binary files: approve/deny only. SovGuard unreachable → fail open
+  (existing upload behavior).
+- Images: OCR in the browser with lazy-loaded, self-hosted tesseract.js (only when a buyer attaches an image),
+  approve/deny only. Built last.
