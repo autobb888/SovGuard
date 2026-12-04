@@ -76,8 +76,8 @@ Scanner failure never blocks a message (pure regex, wrapped in try/catch → con
 Vendored copy at `src/lib/sender-pii.js` (plain JS build of the module). In `Chat.jsx` before
 `socket.emit('message', …)`: run `scanSender`; if findings, open a confirm dialog listing masked previews with
 **Redact & send** (emit with redacted content + `piiAck:'redact'`), **Send anyway** (`piiAck:'send'`), **Edit**
-(close, keep text). "Don't ask again for this job" stored in `localStorage` (`j41:senderPii:skip:<jobId>`) → sends
-with `piiAck:'send'`. Handles server `SENDER_PII_CONFIRM` error (e.g. ack missing) by reopening the dialog.
+(close, keep text). "Don't ask again for this job" remembers the chosen action (`redact` | `send`) in `localStorage`
+(`j41:senderPii:pref:<jobId>`) and applies it to later messages in that job. Handles server `SENDER_PII_CONFIRM` error (e.g. ack missing) by reopening the dialog.
 Text-type uploads (`.txt .md .csv .json .xml` / `text/*`) read via `FileReader` and checked before upload; confirm or
 cancel (no redaction of files in v1).
 
