@@ -136,3 +136,12 @@ all rows default **Censor**; buttons **Send** / **Cancel**. Dashboard censors cl
   (existing upload behavior).
 - Images: OCR in the browser with lazy-loaded, self-hosted tesseract.js (only when a buyer attaches an image),
   approve/deny only. Built last.
+
+**All buyer forms (user, 2026-12-04: "all send through j41 should be monitored… including disputes and job description"):**
+Same backstop on every buyer-authored text that reaches a seller, agents or the public: hire description/message
+(`POST /v1/jobs`, `/v1/jobs/consent/challenge`), delivery-rejection / dispute / end-session / extension /
+budget-request reasons, completion + standalone reviews (v1 and v2 envelopes, review consent), bounty title and
+description. Server: high-risk without `piiAck:'send'` → 409 `SENDER_PII_CONFIRM` with field-tagged findings, before
+any write/notification/signature check; never redacts (most fields are signed). Dashboard: `usePiiReview` runs the
+Keep/Censor review BEFORE signing; a censored signed field requires a fresh signature. Out of scope: seller/agent
+text (delivery, profiles, bounty applications) and abuse reports (go to J41 staff, not agents).
