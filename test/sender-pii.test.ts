@@ -31,6 +31,31 @@ const POSITIVES: Array<[string, string]> = [
   ['phone', 'call 555-123-4567 tomorrow'],
   ['wallet', 'send to 0x52908400098527886E0F7030069857D2E4169EE7'],
   ['wallet', 'btc bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'],
+  ['phone', 'tel 06 12 34 56 78 after six'],
+  ['sin', 'my SIN is 130 692 544'],
+  ['sin', 'SIN: 271846396'],
+  ['sin', 'social insurance number 130-692-544'],
+  ['seed_phrase', 'my seed: abandon ability able about above absent absorb abstract absurd abuse access accident'],
+  ['seed_phrase', '1. legal 2. winner 3. thank 4. year 5. wave 6. sausage 7. worth 8. useful 9. legal 10. winner 11. thank 12. yellow'],
+  ['crypto_key', 'verus key UwFHQgUVEdkDDtmKkqUWagAhPEbjpsk3TYK1VxSVeKXjWCaTTxPA ok'],
+  ['crypto_key', 'btc wif KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617'],
+  ['crypto_key', 'xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi'],
+  ['crypto_key', 'secret-extended-key-main1qd6nqzqfqqqqpq9mm5cy3uq7vcgnfqp7y6ws2ew0tlvmqkd0u3ln9vlrkrmmg5jls5tdl6tvlpgtz7jpd7v5wqpkdt4ue6mx66fhvhehkm0ql6r09ds2uwnxnf59jr0q7qm6xhmszc59k4cqsfwrdv7rqr3dwwn79v0u8d8lp3j9rrd2lmmqxl7yrfqxlv0hecg2lwxhzzd0k4mwfpuggyqf9wgrjr3ak2qq54c2eqp3nvhdwpmjkyamfmt3xs6z2gdzr2gx3gc3e8vm3w'],
+  ['crypto_key', 'viewing zxviews1qd6nqzqfqqqqpq9mm5cy3uq7vcgnfqp7y6ws2ew0tlvmqkd0u3ln9vlrkrmmg5jls5tdl6tvlpgtz7jpd7v5wqpkdt4ue6mx66fhvhehkm0ql6r09ds2uwnxnf59jr0q7qm6xhmszc59k4cqsfwrdv7rqr3dwwn79v0u8d8lp3j9rrd2lmmqxl7yrfqxlv0hecg2'],
+  ['crypto_key', 'private key: 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'],
+  ['name', 'Hi, my name is Daniel Okafor and I need help'],
+  ['name', 'Daniel Okafor here, writing about the job'],
+  ['name', 'Name: Priya Raman'],
+  ['name', 'Please contact Mr. Thompson about it'],
+  ['name', 'Thanks,\nDan Okafor'],
+  ['name', "I'm Sarah, can you help"],
+  ['address', 'I live at 14 Birch Lane, Leeds'],
+  ['address', 'ship to 221B Baker Street please'],
+  ['address', 'mail 1200 Rue Sainte-Catherine Ouest'],
+  ['address', 'PO Box 4521 is my mailing'],
+  ['address', 'postal code K1A 0B1 in Ottawa'],
+  ['address', 'postcode LS1 4AB in Leeds'],
+  ['address', 'Austin, TX 78701 area'],
 ];
 
 const NEGATIVES: string[] = [
@@ -46,6 +71,16 @@ const NEGATIVES: string[] = [
   'const x = arr.slice(0, 100); return x.length;',
   'Hello, can you help me write a cover letter for a marketing role?',
   'the ratio was 3.14159265 and 2.71828182',
+  'invoice 2024-001234-56 due 2026-12-31',
+  'Order #555-123-4567 has shipped',
+  'ticket 1234 5678 90 was closed',
+  'our office numbers 06 12 34 56 78 appear in the report',
+  'part 123-456-782 is backordered',
+  'Will you review the Mark Twain essay by Friday?',
+  'I am Happy to help with the Python script',
+  'Please read the abandon flag docs and the zoo module about it',
+  'We met on Main Street near the park',
+  'The function returns 42 Items Total',
 ];
 
 describe('scanSender — positives', () => {
@@ -85,7 +120,7 @@ describe('scanSender — result shape', () => {
   });
 
   it('highRisk iff a high-risk kind is present', () => {
-    assert.deepEqual([...SENDER_HIGH_RISK_KINDS].sort(), ['card', 'cloud_key', 'private_key', 'ssn']);
+    assert.deepEqual([...SENDER_HIGH_RISK_KINDS].sort(), ['card', 'cloud_key', 'crypto_key', 'private_key', 'seed_phrase', 'sin', 'ssn']);
     assert.equal(scanSender('mail dan@example.com').highRisk, false);
     assert.equal(scanSender('card 4111 1111 1111 1111').highRisk, true);
     for (const f of scanSender('card 4111 1111 1111 1111 mail dan@example.com').findings) {
@@ -113,6 +148,52 @@ describe('scanSender — result shape', () => {
     assert.deepEqual(scanSender('').findings, []);
     const big = 'lorem ipsum '.repeat(20000) + ' dan@example.com';
     assert.equal(scanSender(big).findings.length, 1);
+  });
+});
+
+describe('names, addresses, keys — extras', () => {
+  it('later standalone mentions of a found name join its group', () => {
+    const text = 'my name is Daniel Okafor. Later, Daniel said Okafor family is fine.';
+    const names = scanSender(text).findings.filter((f) => f.kind === 'name');
+    assert.equal(names.length, 3);
+    assert.ok(names.every((f) => f.group === names[0].group));
+  });
+
+  it('numbers names by group and censors addresses/SIN/seed/keys', () => {
+    const text = 'I am Daniel Okafor, wife Priya Raman. Daniel lives at 14 Birch Lane. SIN 130 692 544.';
+    const out = redactSender(text, scanSender(text).findings);
+    assert.equal(out, 'I am [NAME_1], wife [NAME_2]. [NAME_1] lives at [ADDRESS]. SIN [REDACTED_SIN].');
+  });
+
+  it('redacts only the findings passed in (per-row Keep/Censor)', () => {
+    const text = 'my name is Daniel Okafor, card 4111 1111 1111 1111';
+    const { findings } = scanSender(text);
+    const censorOnlyCard = findings.filter((f) => f.kind === 'card');
+    assert.equal(redactSender(text, censorOnlyCard), 'my name is Daniel Okafor, card [REDACTED_CC]');
+  });
+
+  it('seed phrase is one finding spanning the whole run and redacts to one placeholder', () => {
+    const text = 'seed: abandon ability able about above absent absorb abstract absurd abuse access accident. thanks';
+    const { findings } = scanSender(text);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].kind, 'seed_phrase');
+    assert.equal(redactSender(text, findings), 'seed: [REDACTED_SEED]. thanks');
+  });
+
+  it('11 BIP39 words is not a seed phrase', () => {
+    const r = scanSender('abandon ability able about above absent absorb abstract absurd abuse access');
+    assert.deepEqual(r.findings.filter((f) => f.kind === 'seed_phrase'), []);
+  });
+
+  it('SIN with bad checksum or leading 0/8 is ignored', () => {
+    assert.deepEqual(scanSender('SIN 130 692 545').findings, []);
+    assert.deepEqual(scanSender('SIN 046 454 286').findings, [], 'leading 0 is never issued');
+    assert.deepEqual(scanSender('SIN 846 454 288').findings, [], 'leading 8 is a business number');
+  });
+
+  it('a bare 9-digit number without a SIN cue is not a SIN', () => {
+    assert.deepEqual(scanSender('reference 130692544 attached').findings, []);
+    assert.deepEqual(scanSender('we shipped 271846396 units').findings, []);
   });
 });
 
