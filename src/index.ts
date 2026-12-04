@@ -212,6 +212,8 @@ export type {
 } from './outbound/data-protection-hygiene.js';
 
 export { redactOutput, REDACT_PLACEHOLDERS } from './outbound/redact-output.js';
+export { scanSender, redactSender, SENDER_PII_VERSION, SENDER_HIGH_RISK_KINDS } from './sender/sender-pii.js';
+export type { SenderPiiKind, SenderPiiFinding, SenderPiiResult } from './sender/sender-pii.js';
 export {
   J41_POLICY_PROFILES,
   J41_POLICY_DEFAULT_PER_FLAG,
