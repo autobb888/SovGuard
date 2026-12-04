@@ -21,6 +21,7 @@ import {
 import { scanSecrets } from '../outbound/secrets.js';
 import { unzipSync, strFromU8 } from 'fflate';
 import { inflateSync } from 'node:zlib';
+import { scanSender, type SenderPiiResult } from '../sender/sender-pii.js';
 
 export interface ContentScanResult {
   safe: boolean;
@@ -38,6 +39,8 @@ export interface ContentScanResult {
     /** Per-chunk scan results */
     chunkResults: Array<{ offset: number; score: number; flags: string[] }>;
   };
+  /** Present only when options.senderPii: personal info in the extracted text (masked previews). */
+  senderPii?: SenderPiiResult;
 }
 
 export interface ContentScanOptions {
@@ -51,6 +54,8 @@ export interface ContentScanOptions {
   context?: ExecContext;
   /** Set internally by scanFileContent so scanText can classify doc vs not. */
   mimeType?: string;
+  /** Also scan the extracted text for the uploader's own personal info (buyer uploads). */
+  senderPii?: boolean;
 }
 
 const DEFAULT_MAX_EXTRACT = 100 * 1024; // 100KB
@@ -111,11 +116,13 @@ export function scanFileContent(
       chunksScanned: 0,
       extractedLength: 0,
       details: { chunkResults: [] },
+      ...(options?.senderPii ? { senderPii: { findings: [], highRisk: false } } : {}),
     };
   }
 
   // Scan the extracted text in chunks (large files)
   const result = scanText(text, { ...options, mimeType });
+  if (options?.senderPii) result.senderPii = scanSender(text);
 
   // Add structural flags for hidden text and SVG dangers
   const structuralFlags: string[] = [];

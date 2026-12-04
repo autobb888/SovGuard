@@ -93,3 +93,26 @@ describe('authentication', () => {
     assert.equal(res.statusCode, 401);
   });
 });
+
+describe('POST /v1/scan/file/content — size + senderPii', () => {
+  it('accepts a file far larger than the old 128KB body cap', async () => {
+    const big = Buffer.alloc(2 * 1024 * 1024, 'a').toString('base64');
+    const res = await app.inject({ method: 'POST', url: '/v1/scan/file/content', headers: HEADERS, payload: { content: big, mimeType: 'text/plain' } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(typeof res.json().safe, 'boolean');
+  });
+
+  it('returns senderPii when asked', async () => {
+    const content = Buffer.from('my name is Daniel Okafor, card 4111 1111 1111 1111').toString('base64');
+    const res = await app.inject({ method: 'POST', url: '/v1/scan/file/content', headers: HEADERS, payload: { content, mimeType: 'text/plain', senderPii: true } });
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.senderPii.highRisk, true);
+    assert.deepEqual(body.senderPii.findings.map((f: any) => f.kind), ['name', 'card']);
+  });
+
+  it('other routes keep the small body cap', async () => {
+    const res = await app.inject({ method: 'POST', url: '/v1/scan', headers: HEADERS, payload: { text: 'a'.repeat(300_000) } });
+    assert.equal(res.statusCode, 413);
+  });
+});

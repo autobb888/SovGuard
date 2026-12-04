@@ -10,7 +10,7 @@ import { timingSafeEqual, createHash, randomUUID } from 'crypto';
 import { SovGuardEngine } from './index.js';
 import { getDb } from './tenant/db.js';
 import { scanPool, ScanPoolSaturatedError } from './scanner/scan-pool.js';
-import { ScanBody, ScanFileBody, ScanFileContentBody, ScanOutputBody, ScanReportBody, WrapBody, CanaryCreateBody, CanaryCheckBody } from './schemas.js';
+import { ScanBody, ScanFileBody, ScanFileContentBody, FILE_CONTENT_BODY_LIMIT, ScanOutputBody, ScanReportBody, WrapBody, CanaryCreateBody, CanaryCheckBody } from './schemas.js';
 import { SessionScorer } from './scanner/session-scorer.js';
 import { bumpClassification, handleWrapRoute } from './wrap-route.js';
 import { resolveScanMode, scanModeResponseMeta } from './scanner/scan-mode.js';
@@ -51,7 +51,7 @@ const enforcementMode = resolveMode(process.env.SOVGUARD_MODE);
 
 const app = Fastify({
   logger: true,
-  bodyLimit: 131072,            // 128KB max request body (matches ScanFileContentBody cap)
+  bodyLimit: 131072,            // 128KB default; /v1/scan/file/content overrides with FILE_CONTENT_BODY_LIMIT
   connectionTimeout: 30_000,    // 30s to complete the TCP/HTTP handshake
   keepAliveTimeout: 72_000,     // 72s idle — above typical 60s proxy timeout
   requestTimeout: 30_000,       // 30s to receive a full request (slowloris guard); well above worst-case scan time
@@ -145,13 +145,14 @@ app.post('/v1/scan/file', async (req) => {
   return result;
 });
 
-app.post('/v1/scan/file/content', async (req) => {
+app.post('/v1/scan/file/content', { bodyLimit: FILE_CONTENT_BODY_LIMIT }, async (req) => {
   const body = ScanFileContentBody.parse(req.body);
   const buffer = Buffer.from(body.content, 'base64');
   const result = engine.scanFileContent(buffer, body.mimeType, {
     maxExtractBytes: body.maxExtractBytes,
     chunkSize: body.chunkSize,
     context: body.context,
+    senderPii: body.senderPii === true,
   });
   return result;
 });

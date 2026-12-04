@@ -62,9 +62,18 @@ export const CanaryCheckBody = z.object({
   sessionId: z.string().max(256).optional(),
 });
 
+/**
+ * Max base64 payload for /v1/scan/file/content: a 25MB file (j41's upload cap)
+ * is ~33.4MB of base64. Only this route gets the large body limit.
+ */
+export const FILE_CONTENT_MAX_B64 = 36_000_000;
+export const FILE_CONTENT_BODY_LIMIT = FILE_CONTENT_MAX_B64 + 64 * 1024;
+
 export const ScanFileContentBody = z.object({
-  /** Base64-encoded file content (must fit within 128KB body limit) */
-  content: z.string().min(1).max(131_072),
+  /** Base64-encoded file content (route bodyLimit = FILE_CONTENT_BODY_LIMIT) */
+  content: z.string().min(1).max(FILE_CONTENT_MAX_B64),
+  /** Also report the uploader's own personal info found in the extracted text. */
+  senderPii: z.boolean().optional(),
   /** MIME type of the file */
   mimeType: z.string().min(1).max(256),
   /** Optional scan options. max MUST equal HARD_MAX_EXTRACT in file/content-scanner.ts (H4) */
